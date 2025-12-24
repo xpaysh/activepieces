@@ -1,0 +1,5 @@
+{
+  "name": "@activepieces/piece-xpay",
+  "version": "0.1.0",
+  "description": "Accept USDC payments before running workflows"
+}

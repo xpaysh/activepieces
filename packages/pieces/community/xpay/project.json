@@ -1,0 +1,40 @@
+{
+  "name": "pieces-xpay",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "packages/pieces/community/xpay/src",
+  "projectType": "library",
+  "targets": {
+    "build": {
+      "executor": "@nx/js:tsc",
+      "outputs": ["{options.outputPath}"],
+      "options": {
+        "outputPath": "dist/packages/pieces/community/xpay",
+        "tsConfig": "packages/pieces/community/xpay/tsconfig.lib.json",
+        "packageJson": "packages/pieces/community/xpay/package.json",
+        "main": "packages/pieces/community/xpay/src/index.ts",
+        "assets": ["packages/pieces/community/xpay/*.md"],
+        "buildableProjectDepsInPackageJsonType": "dependencies",
+        "updateBuildableProjectDepsInPackageJson": true,
+        "clean": false
+      },
+      "dependsOn": ["^build", "prebuild"]
+    },
+    "publish": {
+      "command": "node tools/scripts/publish.mjs pieces-xpay {args.ver} {args.tag}",
+      "dependsOn": ["build"]
+    },
+    "lint": {
+      "executor": "@nx/eslint:lint",
+      "outputs": ["{options.outputFile}"]
+    },
+    "prebuild": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "packages/pieces/community/xpay",
+        "command": "bun install --no-save --silent"
+      },
+      "dependsOn": ["^build"]
+    }
+  },
+  "tags": []
+}
