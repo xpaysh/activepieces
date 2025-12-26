@@ -141,19 +141,20 @@ export const paymentReceived = createTrigger({
 
     if (customFields && Array.isArray(customFields)) {
       for (const field of customFields) {
-        if (field.name && field.label) {
+        const f = field as { name?: string; label?: string; type?: string; required?: boolean };
+        if (f.name && f.label) {
           fields.push({
-            name: field.name,
-            label: field.label,
-            type: field.type || 'text',
-            required: field.required ?? true,
+            name: f.name,
+            label: f.label,
+            type: f.type || 'text',
+            required: f.required ?? true,
           });
         }
       }
     }
 
     try {
-      const response = await registerWebhook(context.auth, context.webhookUrl, {
+      const response = await registerWebhook(context.auth.secret_text, context.webhookUrl, {
         product_name: productName,
         description: description || '',
         price: price,
@@ -182,7 +183,7 @@ export const paymentReceived = createTrigger({
 
     if (checkoutId) {
       try {
-        await deleteWebhook(context.auth, checkoutId);
+        await deleteWebhook(context.auth.secret_text, checkoutId);
       } catch (error) {
         console.warn('xpay: Failed to delete webhook:', error);
       }
