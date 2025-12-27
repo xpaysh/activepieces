@@ -19,6 +19,7 @@ export interface RegisterWebhookRequest {
     }>;
     redirect_url?: string;
     test_mode: boolean;
+    bundles_enabled?: boolean;
   };
 }
 

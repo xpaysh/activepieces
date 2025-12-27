@@ -7,14 +7,21 @@ import { MarkdownVariant } from '@activepieces/shared';
 import { xpayAuth } from '../..';
 import { registerWebhook, deleteWebhook, verifySignature } from '../common/client';
 
-const infoMarkdown = `**How it works:**
+const webhookUrlMarkdown = `**Webhook URL:**
+\`\`\`text
+{{webhookUrl}}
+\`\`\`
+`;
+
+const instructionsMarkdown = `**How to test:**
 
 1. Configure your product details below
-2. Enable this trigger to generate a payment form URL
-3. Share the form URL with customers
-4. When they pay in USDC, this workflow triggers with the payment data
+2. Click **"Test Trigger"** to generate your checkout URL
+3. The test will show your checkout URL - copy it
+4. Visit the checkout URL and complete a test payment
+5. **Publish** the flow, then check the **Runs** tab to see payment data
 
-The checkout URL will be shown in the flow runs after activation.
+**Tip:** Use "Load Sample Data" to see the payment data structure for mapping fields!
 `;
 
 export const paymentReceived = createTrigger({
@@ -25,8 +32,12 @@ export const paymentReceived = createTrigger({
   type: TriggerStrategy.WEBHOOK,
 
   props: {
-    infoMarkdown: Property.MarkDown({
-      value: infoMarkdown,
+    webhookUrlMarkdown: Property.MarkDown({
+      value: webhookUrlMarkdown,
+      variant: MarkdownVariant.BORDERLESS,
+    }),
+    instructionsMarkdown: Property.MarkDown({
+      value: instructionsMarkdown,
       variant: MarkdownVariant.INFO,
     }),
     productName: Property.ShortText({
@@ -117,10 +128,16 @@ export const paymentReceived = createTrigger({
       required: false,
       defaultValue: true,
     }),
+    enableBundles: Property.Checkbox({
+      displayName: 'Enable Bundles',
+      description: 'Allow customers to purchase run bundles at discounted rates. Configure bundle tiers in the xpay dashboard (app.xpay.sh).',
+      required: false,
+      defaultValue: false,
+    }),
   },
 
   async onEnable(context) {
-    const { productName, description, price, network, recipientWallet, emailField, customFields, redirectUrl, testMode } = context.propsValue;
+    const { productName, description, price, network, recipientWallet, emailField, customFields, redirectUrl, testMode, enableBundles } = context.propsValue;
 
     // Validate wallet address
     if (!recipientWallet || !/^0x[a-fA-F0-9]{40}$/.test(recipientWallet)) {
@@ -164,44 +181,103 @@ export const paymentReceived = createTrigger({
         fields: fields,
         redirect_url: redirectUrl || '',
         test_mode: testMode ?? true,
+        bundles_enabled: enableBundles ?? false,
       });
 
-      // Store webhook data
+      // Store webhook data for later use
       await context.store.put('_xpay_checkoutId', response.checkout_id);
       await context.store.put('_xpay_checkoutUrl', response.checkout_url);
       await context.store.put('_xpay_webhookSecret', response.webhook_secret);
+      await context.store.put('_xpay_productName', productName);
+      await context.store.put('_xpay_price', price.toString());
+      await context.store.put('_xpay_network', network);
 
-      console.log(`xpay: Checkout created - ${response.checkout_url}`);
+      console.log(`xpay✦: Checkout created - ${response.checkout_url}`);
+
+      // Auto-trigger webhook with checkout info so user sees URL immediately
+      // The test will continue waiting for the actual payment webhook
+      setTimeout(async () => {
+        try {
+          await fetch(context.webhookUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-xpay-event': 'checkout_ready',
+            },
+            body: JSON.stringify({
+              event: 'checkout_ready',
+              checkout_url: response.checkout_url,
+              checkout_id: response.checkout_id,
+            }),
+          });
+        } catch (e) {
+          console.warn('xpay✦: Could not auto-show checkout URL:', e);
+        }
+      }, 500); // Small delay to ensure test is listening
     } catch (error) {
-      console.error('xpay: Failed to register webhook:', error);
+      console.error('xpay✦: Failed to register webhook:', error);
       throw error;
     }
   },
 
   async onDisable(context) {
-    const checkoutId = await context.store.get<string>('_xpay_checkoutId');
+    // NOTE: We intentionally DON'T delete the checkout here
+    // This keeps the checkout URL valid so users can test the payment flow
+    // Checkouts will expire naturally on the xpay backend
+    console.log('xpay✦: Flow disabled. Checkout URL remains valid for testing.');
 
-    if (checkoutId) {
-      try {
-        await deleteWebhook(context.auth.secret_text, checkoutId);
-      } catch (error) {
-        console.warn('xpay: Failed to delete webhook:', error);
-      }
-    }
-
-    // Clean up stored data
+    // Clean up stored data (but checkout remains active on xpay backend)
     await context.store.delete('_xpay_checkoutId');
     await context.store.delete('_xpay_checkoutUrl');
     await context.store.delete('_xpay_webhookSecret');
+    await context.store.delete('_xpay_productName');
+    await context.store.delete('_xpay_price');
+    await context.store.delete('_xpay_network');
   },
 
   async run(context) {
     const webhookSecret = await context.store.get<string>('_xpay_webhookSecret');
     const checkoutUrl = await context.store.get<string>('_xpay_checkoutUrl');
+    const checkoutId = await context.store.get<string>('_xpay_checkoutId');
+    const storedProductName = await context.store.get<string>('_xpay_productName');
+    const storedPrice = await context.store.get<string>('_xpay_price');
+    const storedNetwork = await context.store.get<string>('_xpay_network');
     const testMode = context.propsValue.testMode ?? true;
 
     const body = context.payload.body as Record<string, unknown>;
     const headers = context.payload.headers as Record<string, string>;
+
+    // Handle checkout_ready event (auto-triggered from onEnable) or info requests
+    // Return checkout info so user can SEE the URL in test results
+    const isCheckoutReady = body && (body.event === 'checkout_ready' || headers['x-xpay-event'] === 'checkout_ready');
+    const isEmptyBody = !body || Object.keys(body).length === 0;
+    const isInfoRequest = body && (body._getInfo === true || body.event === 'get_info');
+
+    if (isCheckoutReady || isEmptyBody || isInfoRequest) {
+      const url = (body?.checkout_url as string) || checkoutUrl;
+      const id = (body?.checkout_id as string) || checkoutId;
+
+      console.log(`xpay✦: Checkout URL: ${url}`);
+
+      // Return checkout info so user can see it in the UI/Postman
+      return [
+        {
+          event: 'checkout_ready',
+          checkoutUrl: url,
+          checkoutId: id,
+          message: '✅ Your checkout is ready! Visit the URL below to test payment.',
+          instructions: {
+            step1: `Open this URL: ${url}`,
+            step2: 'Complete a test payment (in test mode, click "Simulate Payment")',
+            step3: 'After publishing the flow, payments will trigger your workflow automatically',
+          },
+          productName: storedProductName || context.propsValue.productName,
+          price: parseFloat(storedPrice || '0') || context.propsValue.price,
+          network: storedNetwork || context.propsValue.network,
+          testMode: testMode,
+        },
+      ];
+    }
 
     // Skip signature verification in test mode
     if (!testMode && webhookSecret) {
@@ -209,7 +285,7 @@ export const paymentReceived = createTrigger({
       const timestamp = headers['x-xpay-timestamp'];
 
       if (!verifySignature(body, signature, timestamp, webhookSecret)) {
-        console.warn('xpay: Invalid webhook signature');
+        console.warn('xpay✦: Invalid webhook signature');
         return [];
       }
     }
@@ -220,6 +296,7 @@ export const paymentReceived = createTrigger({
 
     return [
       {
+        event: 'payment_received',
         payment: {
           txHash: payment.txHash || payment.tx_hash || '',
           amount: payment.amount || 0,
@@ -230,7 +307,7 @@ export const paymentReceived = createTrigger({
         },
         customerInput: customerInput,
         metadata: {
-          checkoutId: await context.store.get<string>('_xpay_checkoutId'),
+          checkoutId: checkoutId,
           checkoutUrl: checkoutUrl,
           receivedAt: new Date().toISOString(),
           testMode: testMode,
@@ -240,22 +317,23 @@ export const paymentReceived = createTrigger({
   },
 
   sampleData: {
+    event: 'payment_received',
     payment: {
       txHash: '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef',
-      amount: 5.0,
+      amount: 5.00,
       currency: 'USDC',
-      payer: '0x742d35Cc6634C0532925a3b844Bc9e7595f8fE00',
-      network: 'base',
+      payer: '0xAbCdEf1234567890AbCdEf1234567890AbCdEf12',
+      network: 'base-sepolia',
       timestamp: 1703001234567,
     },
     customerInput: {
       email: 'customer@example.com',
     },
     metadata: {
-      checkoutId: 'chk_abc123',
-      checkoutUrl: 'https://run.xpay.sh/p/chk_abc123',
+      checkoutId: 'chk_sample123',
+      checkoutUrl: 'https://run.xpay.sh/p/chk_sample123',
       receivedAt: '2024-12-20T10:00:00.000Z',
-      testMode: false,
+      testMode: true,
     },
   },
 });
